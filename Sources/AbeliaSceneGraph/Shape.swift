@@ -1,4 +1,5 @@
 import Foundation
+import AbeliaShared
 
 public struct ShapeMetadata: Sendable {
   public var shape: Shape

@@ -39,6 +39,26 @@
             "target": "AbeliaGraphics",
             "configuration": "release",
             "preLaunchTask": "swift: Build Release AbeliaGraphics"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:abelia}",
+            "name": "Debug AbeliaSceneGraph",
+            "target": "AbeliaSceneGraph",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug AbeliaSceneGraph"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:abelia}",
+            "name": "Release AbeliaSceneGraph",
+            "target": "AbeliaSceneGraph",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release AbeliaSceneGraph"
         }
     ]
 }

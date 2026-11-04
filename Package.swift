@@ -16,8 +16,7 @@ var linkerSettings: [LinkerSetting] = []
 let package = Package(
     name: "graphics-101",
     dependencies: [
-        .package(url: "https://github.com/swiftlang/swift-syntax", from: "602.0.0"),
-        .package(url: "https://github.com/ongsalt/SwiftWayland", branch: "master"),
+        // .package(url: "https://github.com/swiftlang/swift-syntax", from: "604.0.0"),
         .package(url: "https://github.com/ongsalt/abelia-signals.git", branch: "main"),
         .package(
             url: "https://github.com/ongsalt/SwiftWayland", branch: "master", traits: ["XDG", "WP"]),

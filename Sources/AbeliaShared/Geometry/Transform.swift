@@ -1,16 +1,26 @@
 import Foundation
 
-public enum Angle: Sendable, Equatable {
-    case radians(Float)
-    case degrees(Float)
-    case pi(Float)
-
-    var radians: Float {
-        switch self {
-        case .radians(let r): return r
-        case .degrees(let d): return d * .pi / 180
-        case .pi(let p): return p * .pi
+public struct Angle: Sendable, Equatable {
+    public var radians: Float
+    public var degrees: Float {
+        get {
+            radians / .pi * 180
         }
+        set {
+            radians = newValue * .pi / 180
+        }
+    }
+
+    public static func radians(_ value: Float) -> Self {
+        Self(radians: value)
+    }
+
+    public static func pi(_ value: Float) -> Self {
+        Self(radians: value * .pi)
+    }
+
+    public static func degrees(_ value: Float) -> Self {
+        Self(radians: value * .pi / 180)
     }
 }
 
@@ -131,70 +141,75 @@ extension Affine: CustomStringConvertible {
     }
 }
 
-
 public struct Transform2D: Sendable, Equatable {
-  public var col0: SIMD2<Float>
-  public var col1: SIMD2<Float>
-  public var translation: SIMD2<Float>
+    public var col0: SIMD2<Float>
+    public var col1: SIMD2<Float>
+    public var translation: SIMD2<Float>
 
-  public init(col0: SIMD2<Float>, col1: SIMD2<Float>, translation: SIMD2<Float>) {
-    self.col0 = col0
-    self.col1 = col1
-    self.translation = translation
-  }
+    public init(col0: SIMD2<Float>, col1: SIMD2<Float>, translation: SIMD2<Float>) {
+        self.col0 = col0
+        self.col1 = col1
+        self.translation = translation
+    }
 
-  public static let identity = Transform2D(
-    col0: SIMD2(1, 0), col1: SIMD2(0, 1), translation: .zero)
+    public static let identity = Transform2D(
+        col0: SIMD2(1, 0), col1: SIMD2(0, 1), translation: .zero)
 
-  /// scale is applied first, then rotation, then translation.
-  public init(offset: SIMD2<Float> = .zero, rotation: Angle = .radians(0), scale: SIMD2<Float> = .one) {
-    let a = rotation.radians
-    let c = cos(a), s = sin(a)
-    // R · S, taken column by column
-    self.col0 = SIMD2(c, s) * scale.x
-    self.col1 = SIMD2(-s, c) * scale.y
-    self.translation = offset
-  }
+    /// scale is applied first, then rotation, then translation.
+    public init(
+        offset: SIMD2<Float> = .zero, rotation: Angle = .radians(0), scale: SIMD2<Float> = .one
+    ) {
+        let a = rotation.radians
+        let c = cos(a)
+        let s = sin(a)
+        // R · S, taken column by column
+        self.col0 = SIMD2(c, s) * scale.x
+        self.col1 = SIMD2(-s, c) * scale.y
+        self.translation = offset
+    }
 
-  public static func translation(_ t: SIMD2<Float>) -> Transform2D {
-    Transform2D(offset: t)
-  }
+    public static func translation(_ t: SIMD2<Float>) -> Transform2D {
+        Transform2D(offset: t)
+    }
 
-  /// Drop a 4x4 affine to its 2D part (x/y basis + translation). Valid for 2D transforms;
-  /// any 3D rotation/perspective component is ignored.
-  public init(_ a: Affine) {
-    self.col0 = SIMD2(a.col0.x, a.col0.y)
-    self.col1 = SIMD2(a.col1.x, a.col1.y)
-    self.translation = SIMD2(a.col3.x, a.col3.y)
-  }
+    /// Drop a 4x4 affine to its 2D part (x/y basis + translation). Valid for 2D transforms;
+    /// any 3D rotation/perspective component is ignored.
+    public init(_ a: Affine) {
+        self.col0 = SIMD2(a.col0.x, a.col0.y)
+        self.col1 = SIMD2(a.col1.x, a.col1.y)
+        self.translation = SIMD2(a.col3.x, a.col3.y)
+    }
 
-  @inline(__always) func applyLinear(_ v: SIMD2<Float>) -> SIMD2<Float> {
-    v.x * col0 + v.y * col1
-  }
-  @inline(__always) func apply(_ p: SIMD2<Float>) -> SIMD2<Float> {
-    applyLinear(p) + translation
-  }
+    @inline(__always) func applyLinear(_ v: SIMD2<Float>) -> SIMD2<Float> {
+        v.x * col0 + v.y * col1
+    }
+    @inline(__always) func apply(_ p: SIMD2<Float>) -> SIMD2<Float> {
+        applyLinear(p) + translation
+    }
 
-  /// `self ∘ other` — `other` runs first (its output is fed into `self`).
-  public func concatenating(_ other: Transform2D) -> Transform2D {
-    Transform2D(
-      col0: applyLinear(other.col0),
-      col1: applyLinear(other.col1),
-      translation: apply(other.translation))
-  }
+    /// `self ∘ other` — `other` runs first (its output is fed into `self`).
+    public func concatenating(_ other: Transform2D) -> Transform2D {
+        Transform2D(
+            col0: applyLinear(other.col0),
+            col1: applyLinear(other.col1),
+            translation: apply(other.translation))
+    }
 
-  /// Inverse linear part (world → local) as columns, the forward translation, and the world-space
-  /// distance scale used to convert a shape-local SDF distance back to world units.
-  var gpu:
-    (invCol0: SIMD2<Float>, invCol1: SIMD2<Float>, translation: SIMD2<Float>, distanceScale: Float)
-  {
-    let det = col0.x * col1.y - col1.x * col0.y
-    let invDet: Float = det == 0 ? 0 : 1 / det
-    let invCol0 = SIMD2(col1.y, -col0.y) * invDet
-    let invCol1 = SIMD2(-col1.x, col0.x) * invDet
-    // conservative for SDFs: the smaller of the two axis scales
-    let sx = (col0.x * col0.x + col0.y * col0.y).squareRoot()
-    let sy = (col1.x * col1.x + col1.y * col1.y).squareRoot()
-    return (invCol0, invCol1, translation, min(sx, sy))
-  }
+    /// Inverse linear part (world → local) as columns, the forward translation, and the world-space
+    /// distance scale used to convert a shape-local SDF distance back to world units.
+    var gpu:
+        (
+            invCol0: SIMD2<Float>, invCol1: SIMD2<Float>, translation: SIMD2<Float>,
+            distanceScale: Float
+        )
+    {
+        let det = col0.x * col1.y - col1.x * col0.y
+        let invDet: Float = det == 0 ? 0 : 1 / det
+        let invCol0 = SIMD2(col1.y, -col0.y) * invDet
+        let invCol1 = SIMD2(-col1.x, col0.x) * invDet
+        // conservative for SDFs: the smaller of the two axis scales
+        let sx = (col0.x * col0.x + col0.y * col0.y).squareRoot()
+        let sy = (col1.x * col1.x + col1.y * col1.y).squareRoot()
+        return (invCol0, invCol1, translation, min(sx, sy))
+    }
 }

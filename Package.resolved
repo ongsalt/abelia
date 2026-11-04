@@ -1,6 +1,15 @@
 {
-  "originHash" : "58399d832fdb7931a3e93790dde2475d21bb078135dad78eeb0d69e6947e34a6",
+  "originHash" : "c23fe66553869b210b2458316fcf385368c65e121939b93dd65683d0a611dcfc",
   "pins" : [
+    {
+      "identity" : "abelia-signals",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/ongsalt/abelia-signals.git",
+      "state" : {
+        "branch" : "main",
+        "revision" : "583e6057dba9a6634adde8c537331042d78e00b5"
+      }
+    },
     {
       "identity" : "swift-argument-parser",
       "kind" : "remoteSourceControl",
@@ -11,12 +20,21 @@
       }
     },
     {
+      "identity" : "swift-skia",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/ongsalt/swift-skia",
+      "state" : {
+        "branch" : "main",
+        "revision" : "01cf63261e2c84ebd2d08a411374b788835a4c21"
+      }
+    },
+    {
       "identity" : "swift-syntax",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/swiftlang/swift-syntax",
       "state" : {
-        "revision" : "4799286537280063c85a32f09884cfbca301b1a1",
-        "version" : "602.0.0"
+        "revision" : "050f1a346fbbac0ca2cfb15a95274f7bd1cf0ccf",
+        "version" : "604.0.0"
       }
     },
     {

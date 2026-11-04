@@ -1,6 +1,6 @@
 import Foundation
 
-extension Optional {
+package extension Optional {
     func orThrow<E>(_ error: @autoclosure () -> E) throws(E) -> Wrapped {
         if let value = self {
             return value
@@ -9,7 +9,7 @@ extension Optional {
     }
 }
 
-extension Swift.Result {
+package extension Swift.Result {
     func mapFailure<E>(_ map: (Failure) -> E) -> Swift.Result<Success, E> {
         switch self {
         case .success(let v): .success(v)
@@ -27,7 +27,7 @@ extension Swift.Result {
 }
 
 extension Comparable {
-    func clamped(from lowerBound: Self, to upperBound: Self) -> Self {
+    package func clamped(from lowerBound: Self, to upperBound: Self) -> Self {
         max(min(upperBound, self), lowerBound)
     }
 }
@@ -68,7 +68,7 @@ extension Sequence {
     }
 }
 
-func measure<T>(block: () -> T) -> (Duration, T) {
+package func measure<T>(block: () -> T) -> (Duration, T) {
     let clock = ContinuousClock()
     var ret: T!
     let time = clock.measure {
