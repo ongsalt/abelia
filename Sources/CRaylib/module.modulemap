@@ -1,0 +1,5 @@
+module CRaylib {
+    header "CRaylib.h"
+    link "raylib"
+    export *
+}
