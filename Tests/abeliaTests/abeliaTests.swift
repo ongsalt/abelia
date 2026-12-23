@@ -1,8 +1,27 @@
 import Testing
-@testable import abelia
+@testable import Abelia
 
-@Test func example() async throws {
-    // Write your test here and use APIs like `#expect(...)` to check expected conditions.
-    // Swift Testing Documentation
-    // https://swiftpackageindex.com/swiftlang/swift-testing/documentation
+@MainActor
+@Test func epollEventLoopRunsPostedWorkAndTimers() throws {
+    #if os(Linux)
+    let loop = try EpollEventLoop()
+    var events: [String] = []
+
+    loop.post {
+        events.append("posted")
+    }
+
+    let cancelled = loop.schedule(after: .milliseconds(5)) {
+        events.append("should-not-run")
+    }
+    loop.cancel(cancelled)
+
+    _ = loop.schedule(after: .milliseconds(15)) {
+        events.append("timer")
+        loop.stop()
+    }
+
+    try loop.run()
+    #expect(events == ["posted", "timer"])
+    #endif
 }

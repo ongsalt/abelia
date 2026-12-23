@@ -1,0 +1,4 @@
+module CVolk {
+    header "CVolk.h"
+    export *
+}
