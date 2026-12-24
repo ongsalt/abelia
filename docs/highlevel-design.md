@@ -1,6 +1,21 @@
 # Abelia
 ui framework
 
+## What i care about
+- animation in transaction, nested transaction (to overwrite animation), finished callback
+- animation on user thread (for anything interactive like gesture)
+- efficient backdrop sampling and filter effect
+- advanced blend: plus-darker, plus-lighter
+- shit ton of AE-like effect, mostly displacement, realtime
+- dxgi swapchain for it to be usable on windows
+- ui: but we can properly design this later for now just know thats there are some kind of dsl and compose like LayoutNode as a backing widget
+    - accessibility (accesskit)
+    - ime but not now
+
+## What i dont care about
+- for now: drm contents, and anything involving embedding another surface into our scenegraph, texture import is fine
+
+
 ## Packaging
 - try to make everything consumable as swiftpm package. Expected user to use `swift-bundler` or else we cant deal with android. App packaging is left to the user (realistically its gonna also be `swift-bundler`).
 - Skia Graphite is already prebuilt into an `.artifactbundle`; follow the same prebuilt `.artifactbundle` pattern for other heavy C++/Rust deps (e.g. AccessKit, HarfBuzz if needed) so `swift build` stays fast.
