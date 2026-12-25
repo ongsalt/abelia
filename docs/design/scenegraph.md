@@ -1,6 +1,6 @@
 # Scenegraph Architecture (Settled Core)
 
-This document captures the **settled** high-level architecture of `AbeliaScene` (the public Scenegraph module). Deliberately unfinished areas (`EffectGraph`, subtree masking/instancing, `Color` spaces, `DisplayList` 2D primitives) are listed under [Explicitly Deferred](#explicitly-deferred) rather than prematurely specified.
+This document captures the **settled** high-level architecture of `AbeliaScene` (the public Scenegraph module). See [display-list.md](display-list.md) for the settled `DisplayList` / `DrawContext` 2D vector and glyph-run API. Deliberately unfinished areas (`EffectGraph`, subtree masking/instancing, `Color` spaces) are listed under [Explicitly Deferred](#explicitly-deferred) rather than prematurely specified.
 
 ---
 
@@ -102,9 +102,9 @@ There is no structural distinction between "parametric" and "content" emitters �
 |---|---|---|---|
 | **`Backdrop`** | Filter/blur over pixels behind node + optional `BackdropGroup` | Animates ↔ `blur(0)` (auto-elides) | Captures `surfaceStack.top()` once (per node or per `BackdropGroup`), filters **per node** with exact unpadded bounds, and draws directly inside the active clip; `Fill(tint)` and `children` paint on top. |
 | **`BoxShadow`** | `Shape` + color, offset, blur, spread | Animates ↔ `0` (auto-elides) | Fast geometric RRect/shape shadow drawn inline — **never** a subtree-alpha compositing group |
-| **`Fill`** | `Shape` + `Brush` + optional `blendMode` | Animates ↔ transparent for color brushes; snaps otherwise | `Brush` *(type not yet final — should cover solid color, gradients, **`Image`** with `ContentFit`/sampling/UV crop/9-slice, **`ExternalTexture`**, and future shaders)*. Handles rounded-corner images in one draw (no `Clip` needed) and single-draw blends (e.g. `Backdrop -> Fill(tint, blendMode: .plusLighter) -> children`) without affecting `children`. |
+| **`Fill`** | `Shape` + `Brush` + optional `blendMode` | Animates ↔ transparent for color brushes; snaps otherwise | `Brush` *(type not yet final — strictly source paint, never `blendMode`: solid color, gradients, **`Image`** with `ContentFit`/sampling/UV crop/9-slice, **`ExternalTexture`**, and future `DisplayList` patterns / shaders)*. Handles rounded-corner images in one draw (no `Clip` needed) and single-draw blends (e.g. `Backdrop -> Fill(tint, blendMode: .plusLighter) -> children`) without affecting `children`. |
 | **`Stroke`** | `Shape` + `Brush` + stroke style + optional `blendMode` | Animates ↔ `width: 0` | `Stroke` *(type not yet final — should cover `width`, `alignment`, cap/join, path trim `trimStart`/`trimEnd`, and dash pattern/phase)*. Reshapes crisply during render-thread `node.size` animations without stretching border widths. |
-| **`DisplayList`** | Immutable recorded 2D vector/text commands + `ContentFit` / gravity | Snaps | Used for multi-primitive vector/glyph-run content |
+| **`DisplayList`** | Immutable recorded 2D vector/glyph-run commands + optional `sourceRect` + `ContentFit` / gravity | Snaps | Multi-primitive vector/text content; `ContentFit` maps `logicalBounds` (or `sourceRect`) into `node.size` while culling/damage uses auto-computed `inkBounds` (see [display-list.md](display-list.md)). |
 
 ### Backdrop & Isolation Semantics
 
@@ -156,7 +156,7 @@ There is no structural distinction between "parametric" and "content" emitters �
 Clear naming split: **`Image`** (raster pixels / encoded bytes) vs **`DisplayList`** (recorded 2D vector/text commands — avoids `Image`/`Picture` synonym confusion).
 
 - **Tier 1 — Context-free immutable values (plain Swift `init`, no `Compositor` factory):**
-  - `Image` (encoded PNG/JPEG/WebP or RGBA pixels), `DisplayList`, `AnimationSpec`, `Shape`, `Brush`, *(future `EffectGraph`)*. Usable across windows and on CPU raster tests.
+  - `Image` (encoded PNG/JPEG/WebP or RGBA pixels), `DisplayList`, `Path`, `GlyphRun` (see [display-list.md](display-list.md)), `AnimationSpec`, `Shape`, `Brush`, *(future `EffectGraph`)*. Usable across windows and on CPU raster tests.
   - **Implicit GPU residency via Graphite `ImageProvider`:** Skia Graphite does **not** automatically upload or cache CPU `SkImage`s (`include/gpu/graphite/ImageProvider.h`). `Compositor` attaches its own budgeted LRU `ImageProvider` to its Graphite `Recorder` (uploading lazily via `TextureFromImage` on first draw — including images inside `DisplayList`s — and evicting LRU textures under VRAM budget).
 - **Tier 2 — Explicitly GPU-device-bound operations on `Compositor`:**
   - `preupload(_ image: Image, mipmaps: Bool)` for optional eager upload / GPU-only residency (avoiding scroll-in hitches on large images).
@@ -168,9 +168,8 @@ Clear naming split: **`Image`** (raster pixels / encoded bytes) vs **`DisplayLis
 
 - `EffectGraph` standalone DAG API (static vs. animated params, `SkImageFilter`/`SkRuntimeEffect` lowering, precompilation) and separate stateful/temporal emitters (ping-pong fluid, `Atlas`/`Mesh` particles, motion blur).
 - **Subtree masking** (using an arbitrary `SceneNode` subtree as an alpha/luminance mask — non-subtree `Mask(Brush, mode:)` is settled above) and **subtree instancing** (`CAReplicatorLayer`-style repeated draws) — both need dedicated design.
-- Final `Brush` and `Stroke` value schemas (image UV crop / 9-slice cap-insets, gradient stops, stroke trim/dash/cap/join) and `BackdropGroup` public handle ergonomics.
+- Final `Brush` and `Stroke` value schemas (image UV crop / 9-slice cap-insets, `DisplayList` vector patterns, gradient stops, stroke trim/dash/cap/join) and `BackdropGroup` public handle ergonomics.
 - `Transform3D` representation (`SkM44` perspective / 3D rotation decomposition) and normalized pivot `origin` details against live `node.size`.
 - `Color` color-space modeling (runtime tag vs. typed spaces like Linebender `color`).
 - `AnimationSpec` extras (`delay`, `repeat`, `keyframes`).
-- `DisplayList` (`DrawContext`) 2D vector & glyph-run drawing surface.
 - `swift-skia` hook exposing `sk_graphite_image_provider_new` on `SKGraphiteContext.makeRecorder`.
