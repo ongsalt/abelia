@@ -65,9 +65,9 @@ this is also public. no reactivity/signal imports in this layer (pure imperative
 - you basically have scenegraph node with almost no public properties. You modify the property via an **order-sensitive** "chain of modifier" (define where children sit in the chain).
 - **no modifier diffing**: conditional modifiers mount/unmount at anchor slots (same as `Show` nodes); value updates mutate retained modifier handles in-place.
 
-- forward + reverse bounds propagation through the modifier chain & Effect DAG: `visualBounds` (expanded by effects, clamped by `clip`) and `inputBounds`/ROI (for culling, dirty rects, and backdrop padding).
+- forward + reverse bounds propagation through the modifier chain & Effect DAG: `visualBounds` (expanded by effects, clamped by `clip`) and `inputBounds`/ROI (for culling, dirty rects, and refraction/displacement margins — never pad pure blur).
 
-- advanced blend & backdrop effects backed by Skia Graphite (`SaveLayerRec` backdrop + `clamp-to-edge` / `mirror-repeat`, native dst-read fast paths); define explicit backdrop isolation boundary + optional shared capture group.
+- advanced blend & backdrop effects backed by Skia Graphite (`surfaceStack` + `makeImageSnapshot` + per-node `SkImageFilters::Image` leaf filter, native dst-read fast paths); explicit backdrop root via `Blend(.srcOver)` + optional shared capture-once `BackdropGroup`.
 - will have shit ton of shader effect thats kinda like `LayerVisual.Effect` or `CALayer.filters` - modeled as a **standalone Effect DAG** lowering to `SkImageFilter` + `SkRuntimeEffect` (SkSL) (premultiplied linear/HDR space; keep stateless Effect DAG separate from stateful/temporal effects like ping-pong `SkSurface` fluid, `drawAtlas`/`SkMesh` particles, motion blur).
 - must have transaction (immutable `Sendable` `Commit`, separate render thread or not).
   - synchronized resize protocol with platform (`ack_configure` / `surfaceRedrawNeeded`) if/when off-thread (one-way barrier, never block back on UI thread).

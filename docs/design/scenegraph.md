@@ -1,6 +1,6 @@
 # Scenegraph Architecture (Settled Core)
 
-This document captures the **settled** high-level architecture of `AbeliaScene` (the public Scenegraph module). Deliberately unfinished areas (`EffectGraph`, `BackdropGroup`, `Color` spaces, `DisplayList` 2D primitives) are listed under [Explicitly Deferred](#explicitly-deferred) rather than prematurely specified.
+This document captures the **settled** high-level architecture of `AbeliaScene` (the public Scenegraph module). Deliberately unfinished areas (`EffectGraph`, subtree masking/instancing, `Color` spaces, `DisplayList` 2D primitives) are listed under [Explicitly Deferred](#explicitly-deferred) rather than prematurely specified.
 
 ---
 
@@ -46,31 +46,82 @@ This document captures the **settled** high-level architecture of `AbeliaScene` 
   - Holds strong `let scene: Scene` + 8-byte generational `NodeID` — **no `unowned Scene`** and **no UI-side `children` array** (the Widget tree and `SceneRenderer` already own child lists; `Scene` holds no references back to `SceneNode`, so strong `let scene: Scene` forms no retain cycle, just like Metal's `MTLTexture -> MTLDevice` or WUC's `Visual -> Compositor`).
   - Tree operations: `parent.append(child)`, `parent.insert(child, before: sibling)`, and `child.removeFromParent()` (detaches without destroying, so nodes are reparentable).
   - Destruction: `deinit { scene.releaseNode(id) }` emits `SceneOp.destroyNode(id)` and bumps the slot's generation. If `id` is currently lingering as an exit ghost in `disappearingChildren`, `SceneRenderer` marks it orphaned and auto-frees it once its exit animations settle; bumped generations prevent ID aliasing with newly allocated nodes in the same frame.
-- **Intrinsic animatable layout geometry:**
-  - Two independent slots: `position: Vec2` and `size: Size` (with `frame: Rect` shorthand).
-  - `position` translates **before** modifier index 0 (so `Transform` pivots around the node's own local frame, not the parent's origin).
-  - **First-write initialization:** The first `position` / `size` write on a freshly created `SceneNode` initializes `current = target = value` without animating (so newly mounted nodes inside `animate` do not fly in from `(0, 0)` / `0×0`). Every subsequent write respects the active `AnimationSpec`.
+### Fixed Properties on `SceneNode` (The Only Fixed Slots)
+
+Unlike Rosen's fixed-slot modifier table, `SceneNode` keeps almost everything in the order-sensitive modifier chain. Only three intrinsic node-level slots live directly on `SceneNode`:
+
+| Property | Type / API | Semantics |
+|---|---|---|
+| **`position`** | `Vec2` (animatable; `frame: Rect` shorthand with `size`) | Translates **before** modifier index 0 so transform pivots stay in the node's local frame, layout reflow does not collide with user transform animations, and newly mounted nodes obey first-write snap. |
+| **`size`** | `Size` (animatable; `frame: Rect` shorthand with `position`) | Shared local base box `Rect(0, 0, size)` read by `Fill`, `Stroke`, `BoxShadow`, `Clip`, `DisplayList` (`ContentFit`), and normalized transform pivots (`origin`) so resizing animates one slot in lockstep. |
+| **`children`** | `append` / `insert(_:before:)` / `removeFromParent()` *(+ internal `disappearingChildren` exit ghosts)* | Single structural boundary dividing the modifier chain into `append(...)` (before children) and `appendOverlay(...)` (after children). |
+
+- **First-write initialization:** The first `position` / `size` write on a freshly created `SceneNode` initializes `current = target = value` without animating (so newly mounted nodes inside `animate` do not fly in from `(0, 0)` / `0×0`). Every subsequent write respects the active `AnimationSpec`.
+- *(Note: `zIndex` and `isHidden` are intentionally omitted from the settled core; if added later, they would also be node-level slots since they govern parent child order or pre-modifier subtree skipping rather than canvas chain order.)*
 
 ---
 
-## 4. Order-Sensitive Modifier Chain & Parametric Box Chrome
+## 4. Order-Sensitive Modifier Chain
 
-- **Right-nested chain around a single `children` boundary:**
-  - Split cleanly into two attachment points — **before children** (wrappers + background emitters, e.g. `node.append(...)`) and **after children** (foreground/overlay emitters still inside outer wrappers, e.g. `node.appendOverlay(...)`). No `ModifierPlacement` enum and no `Anchor` type.
-  - Execution order is strictly right-nested: emitters draw and invoke the tail; wrappers open scope (`save`/`saveLayer`/`clip`/`concat`), invoke the tail (including `children` and overlays), then restore. This makes forward (`visualBounds`) and reverse (`inputBounds`/ROI) bounds propagation exact.
+- **Right-nested chain around the `children` boundary:**
+  - Split cleanly into two attachment points — **before children** (`node.append(...)`, wrappers + background/content emitters) and **after children** (`node.appendOverlay(...)`, foreground/overlay emitters still inside outer wrappers). No `ModifierPlacement` enum and no `Anchor` type.
+  - Execution order is strictly right-nested under the active `SkCanvas` CTM: emitters draw local `Rect(0, 0, node.size)` in the current transform space and invoke the tail; wrappers open a scope (`save` / isolated compositing group / `clip` / transform), invoke the tail (including `children` and overlays), then restore. For example, `Rotate -> BoxShadow` rotates the shadow while `BoxShadow -> Rotate` keeps the shadow unrotated. This makes forward (`visualBounds`) and reverse (`inputBounds`/ROI) bounds propagation exact.
 - **`Modifier<M>` handle:**
   - Copyable 16-byte struct holding strong `let scene: Scene` + generational `ModifierID`.
   - `@discardableResult` on `append(...)` — does **not** auto-detach in `deinit` (so static modifiers like `Clip` don't require callers to hoard handles). Freed automatically when the owning `SceneNode` dies, or explicitly via `detach()`.
 - **Chain mutability & `OptionalModifier<M>`:**
   - Supports **both** `OptionalModifier<M>` (a nullable slot directly in the chain skipped in O(1) when `nil`, avoiding structural splices for common conditional toggles) **and** dynamic `insert(..., before:)` / `detach()` on the node's small flat modifier array.
-  - Across `nil <-> value` inside `animate(...)`: types with a natural identity (`Opacity` = `1`, `Transform` = `.identity`, `Backdrop` = `blur(0)`, `BoxShadow` = `0`) animate to/from identity and auto-elide when settled; types without one (`Clip`, `Blend`, `DisplayList`) snap.
-- **Parametric inline emitters (bound to live animated `node.size`):**
-  - `BoxShadow` (fast RRect/geometric shadow drawn inline, **never** a subtree-alpha offscreen wrapper), `Fill` (solid/gradient/image `Brush` + shape), `Stroke` (brush + width + alignment).
-  - Animating `node.size` on the render thread reshapes fills, borders, shadows, and clips crisply at 120Hz without re-recording vector draw lists or stretching border widths.
-- **Wrappers & content emitters:**
-  - Wrappers: `Transform`, `Opacity`, `Clip`, `Blend` (including `plusDarker`/`plusLighter`), `Backdrop`, *(future `EffectGraph`)*.
-  - Content emitters: `DisplayList` (with `ContentFit`/gravity when `node.size` differs from recorded bounds), `Image` (also usable as a `Fill` brush), `ExternalTexture`.
-- **No modifier exit ghosts:** Modifiers animate back to identity and `SceneRenderer` dynamically elides offscreen layers whenever live presentation values are identity (`opacity == 1`, `blur == 0`, etc.). Only **nodes** use exit ghosts (`disappearingChildren`).
+  - Across `nil <-> value` inside `animate(...)`: modifiers with a natural identity animate to/from identity and auto-elide when settled; discrete modifiers snap.
+- **Isolated compositing groups (not hardcoded "offscreen textures"):** Wrappers like `Opacity` and `Blend` define an **isolated compositing group** (composite wrapped tail against transparent, then composite the group onto the backdrop). How that group lowers is a backend detail (Skia Graphite may allocate a pooled scratch render target, fold adjacent `Opacity`+`Blend`, or elide single-leaf groups; tile-stack backends like Vello keep them inline without offscreen allocations).
+- **No modifier exit ghosts:** Modifiers animate back to identity and `SceneRenderer` dynamically elides compositing groups/passes whenever live presentation values are identity (`opacity == 1`, `blur == 0`, etc.). Only **nodes** use exit ghosts (`disappearingChildren`).
+
+### Modifier Listing
+
+There is no structural distinction between "parametric" and "content" emitters — every modifier is either a **Wrapper** or an **Emitter**.
+
+#### Wrappers *(open scope → invoke tail + `children` + overlays → restore)*
+
+| Modifier | Parameters / Role | `OptionalModifier` `nil` behavior | Notes |
+|---|---|---|---|
+| **`Offset`** | `Vec2` translation | Animates ↔ `.zero` | 8-byte fast path; preserves axis-aligned bounds (ideal for scroll/slides) |
+| **`Scale`** | `Vec2` + normalized `origin` | Animates ↔ `(1, 1)` | Preserves axis-aligned bounds; cleanly supports negative flips |
+| **`ScaleAndOffset`** | Combined axis-aligned scale + translation | Animates ↔ `.identity` | Preserves axis-aligned bounds (zoomable canvases, hero transitions) |
+| **`Rotate`** | `Angle` + normalized `origin` | Animates ↔ `0` | Interpolates exact angles including multi-turn spins (`0° → 720°`) |
+| **`Transform2D`** | General 2D affine (`SkMatrix` / TRS + skew) | Animates ↔ `.identity` | Specialized 2D transforms above avoid matrix-decomposition ambiguity and let concurrent animations (`Offset` + `Scale` + `Rotate`) run without colliding |
+| **`Transform3D`** *(deferred details)* | 3D rotation + perspective (`SkM44`) + `origin` + `cullBackface: Bool` | Animates ↔ `.identity` | Paid only by nodes using 3D perspective/flips; `cullBackface` hides the subtree when facing away (e.g. 2-sided card flips) |
+| **`Opacity`** | `alpha: Float` (`0...1`) | Animates ↔ `1.0` (auto-elides) | Isolated compositing group (or single-leaf alpha modulation) |
+| **`Clip`** | `Shape` fitted to `node.size` | Snaps (shape params like corner radii animate while mounted) | Rect, RRect/squircle, circle, path |
+| **`Mask`** | `Brush` + `MaskMode` (`.alpha`, `.invertedAlpha`, `.luminance`, `.invertedLuminance`) | Snaps | Non-subtree mask (gradients, `Image`, future shaders). `.alpha` / `.invertedAlpha` lower to `SkCanvas::clipShader` (zero `saveLayer`, transparent to `Backdrop`); luminance modes lower to isolated `dstIn`/`dstOut` + `SkLumaColorFilter`. *(Subtree masking deferred.)* |
+| **`Blend`** | `BlendMode` (incl. `plusDarker` / `plusLighter`) or custom SkSL `Blender` (`SkBlender`) | Snaps (`nil` = non-isolated) | Isolated compositing group wrapping its entire tail (`emitters` + `children` + overlays); custom blend shaders live here as a normal modifier. **`Blend(.srcOver)`** (alias `Blend.isolate`) is the explicit isolation & Backdrop Root boundary — only elided transparently when nothing in its subtree reads the destination (no non-`.srcOver` `Blend` and no `Backdrop`). |
+| **`DropShadow`** *(special-case `Effect`)* | Subtree-alpha shadow (color, offset, blur) | Animates ↔ `0` (auto-elides) | Casts shadow from the rendered alpha silhouette of `self + children` (text, icons, irregular cutouts); shorthand for a special-case `Effect` (`SkImageFilters::DropShadow`) |
+| **`Effect`** *(deferred)* | Standalone `EffectGraph` DAG | Dynamic params animate; topology snaps | Wraps `self + children`; lowers to `SkImageFilter` / `SkRuntimeEffect` |
+
+#### Emitters *(draw inline in active CTM against `node.size` → invoke tail; valid in `append` or `appendOverlay`)*
+
+| Modifier | Parameters / Role | `OptionalModifier` `nil` behavior | Notes |
+|---|---|---|---|
+| **`Backdrop`** | Filter/blur over pixels behind node + optional `BackdropGroup` | Animates ↔ `blur(0)` (auto-elides) | Captures `surfaceStack.top()` once (per node or per `BackdropGroup`), filters **per node** with exact unpadded bounds, and draws directly inside the active clip; `Fill(tint)` and `children` paint on top. |
+| **`BoxShadow`** | `Shape` + color, offset, blur, spread | Animates ↔ `0` (auto-elides) | Fast geometric RRect/shape shadow drawn inline — **never** a subtree-alpha compositing group |
+| **`Fill`** | `Shape` + `Brush` + optional `blendMode` | Animates ↔ transparent for color brushes; snaps otherwise | `Brush` *(type not yet final — should cover solid color, gradients, **`Image`** with `ContentFit`/sampling/UV crop/9-slice, **`ExternalTexture`**, and future shaders)*. Handles rounded-corner images in one draw (no `Clip` needed) and single-draw blends (e.g. `Backdrop -> Fill(tint, blendMode: .plusLighter) -> children`) without affecting `children`. |
+| **`Stroke`** | `Shape` + `Brush` + stroke style + optional `blendMode` | Animates ↔ `width: 0` | `Stroke` *(type not yet final — should cover `width`, `alignment`, cap/join, path trim `trimStart`/`trimEnd`, and dash pattern/phase)*. Reshapes crisply during render-thread `node.size` animations without stretching border widths. |
+| **`DisplayList`** | Immutable recorded 2D vector/text commands + `ContentFit` / gravity | Snaps | Used for multi-primitive vector/glyph-run content |
+
+### Backdrop & Isolation Semantics
+
+- **One unified lowering path (no `SaveLayerRec.fBackdrop`, no `MakeWithFilter` non-budgeted copy):**
+  - `SceneRenderer` maintains a `surfaceStack` starting at `[rootSurface]`. Both standalone `Backdrop` (N = 1) and shared `BackdropGroup` (N >= 2) run the exact same pipeline (identically on Skia Graphite GPU and Skia CPU raster):
+    1. **Capture once:** `snap = surfaceStack.top()->makeImageSnapshot(exactBounds)` — closes the current `DrawPass` once and records a GPU-only copy of `exactBounds` (zero CPU readback, no early submit).
+    2. **Filter per node (never blur once across a group union):** Each card takes a zero-copy sub-rect `SkImageFilters::Image(snap, sub, dst)` and runs its **own** blur/effect (`SkImageFilters::Blur(..., kMirror, src, cropRect: dst)` or custom `EffectGraph`) via `drawPaint` inside its active clip. Because `src` is a leaf image, Skia skips allocating a `newDevice` and keeps all intermediates in Graphite's scratch pool. All group members draw in **one** resumed `DrawPass`, each keeping its own effect and exact edge clamping, and later members never blur earlier members of the same group.
+- **Never pad pure blur:** Blur captures strictly `exactBounds` and clamps/mirrors at each node's exact edges (`cropRect = dst`) so surrounding UI chrome never bleeds into the glass. Extra capture margin is requested **only** for refraction/displacement effects.
+- **Backdrop Root rules:**
+  - **Explicit Backdrop Root:** `Blend(.srcOver)` (`Blend.isolate`).
+  - **Implicit Backdrop Root:** Any enclosing isolated group (`Opacity`, `Blend`, `DropShadow`, `Effect`) with content drawn before a descendant `Backdrop` pushes a scratch `SkSurfaces::RenderTarget` onto `surfaceStack` instead of calling `canvas->saveLayer`. *(Isolated groups with no descendant `Backdrop` still use normal `canvas->saveLayer`.)*
+  - **Card-level `Opacity` fades (zero pop):** When `Opacity(α)` directly wraps a node's own `Backdrop` (nothing drawn in between), it uses a normal `canvas->saveLayer(alpha)` without replacing `surfaceStack.top()`. `Backdrop` still snapshots `surfaceStack.top()`, draws filtered backdrop + tint + children into the `alpha` layer, and cross-fades cleanly `0 → 1` (including inside a `BackdropGroup`).
+  - **Transparent to `Backdrop`:** All transform wrappers, `Clip`, `Mask(Brush, .alpha/.invertedAlpha)` (`clipShader`), and all emitters.
+- **Dirty rects & sparse groups:**
+  - Disjoint damage skips `Backdrop` / `BackdropGroup` completely (zero pass break, zero copy).
+  - Damage intersecting a `Backdrop` expands `damageRect` to that node's full capture rect so preserved swapchain backbuffers never feed last frame's baked glass back into the blur kernel; because blur is unpadded, expansion terminates immediately at the card's edge (only refraction expands by its sample margin).
+  - Sparse `BackdropGroup`s auto-cluster spatially distant members so distant pills don't copy a full-screen union rect or trigger full-screen damage.
 
 ---
 
@@ -115,9 +166,10 @@ Clear naming split: **`Image`** (raster pixels / encoded bytes) vs **`DisplayLis
 
 ## 7. Explicitly Deferred
 
-- `EffectGraph` standalone DAG API (static vs. animated params, `SkImageFilter`/`SkRuntimeEffect` lowering, precompilation) and separate stateful/temporal effects (ping-pong fluid, particles, motion blur).
-- `Backdrop` isolation boundaries & `BackdropGroup` semantics (accounting for blur-once vs. per-rect edge clamping differences).
-- `Transform` decomposition (3D `SkM44` perspective vs. 2D) and normalized pivot `origin` against live `node.size`.
+- `EffectGraph` standalone DAG API (static vs. animated params, `SkImageFilter`/`SkRuntimeEffect` lowering, precompilation) and separate stateful/temporal emitters (ping-pong fluid, `Atlas`/`Mesh` particles, motion blur).
+- **Subtree masking** (using an arbitrary `SceneNode` subtree as an alpha/luminance mask — non-subtree `Mask(Brush, mode:)` is settled above) and **subtree instancing** (`CAReplicatorLayer`-style repeated draws) — both need dedicated design.
+- Final `Brush` and `Stroke` value schemas (image UV crop / 9-slice cap-insets, gradient stops, stroke trim/dash/cap/join) and `BackdropGroup` public handle ergonomics.
+- `Transform3D` representation (`SkM44` perspective / 3D rotation decomposition) and normalized pivot `origin` details against live `node.size`.
 - `Color` color-space modeling (runtime tag vs. typed spaces like Linebender `color`).
 - `AnimationSpec` extras (`delay`, `repeat`, `keyframes`).
 - `DisplayList` (`DrawContext`) 2D vector & glyph-run drawing surface.
